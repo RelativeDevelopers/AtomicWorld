@@ -14,7 +14,7 @@
  *   rotate(dx, dy)   un dedo o arrastrar con el botón izquierdo (px de pantalla; dy > 0 = hacia abajo)
  *   pan(dx, dy)      dos dedos, o arrastrar con el botón derecho o con Mayús
  *   zoom(f)          pellizcar o la rueda: f > 1 = acercarse
- *   pick(x, y)       tocar o hacer clic sin mover (px dentro del lienzo)
+ *   pick(x, y, tipo) tocar o hacer clic sin mover (px dentro del lienzo; tipo = "mouse", "touch" o "pen")
  *   action(name, e)  teclas y doble toque/doble clic ("go"); si el visor no la tiene, unavailable(name)
  * Las teclas de flechas, en cambio, mueven la cámara (→ = mirar a la derecha).
  */
@@ -100,7 +100,8 @@ const V3DControls = (() => {
   };
   // END STANDARD
 
-  const TAP_PX = 8, TAP_MS = 450, DOUBLE_MS = 320, DOUBLE_PX = 30, WHEEL_STEP = 1.15;
+  // un toque admite que el dedo se mueva un poco (distancia al punto de partida, no la suma de temblores)
+  const TAP_PX = 6, TOUCH_TAP_PX = 16, TAP_MS = 450, TOUCH_TAP_MS = 600, DOUBLE_MS = 320, DOUBLE_PX = 30, WHEEL_STEP = 1.15;
   const LIGHT_KEY = "relativedevelopers.v3d.light";
 
   /** Las acciones de un visor: las comunes, las suyas y sus variantes con Mayús. */
@@ -190,21 +191,22 @@ const V3DControls = (() => {
       canvas.focus({ preventScroll: true });
       try { canvas.setPointerCapture(e.pointerId); } catch { /* puntero sintético o ya suelto */ }
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, t0: performance.now(),
-        pan: e.button === 2 || e.button === 1 || e.shiftKey, moved: 0 });
+        pan: e.button === 2 || e.button === 1 || e.shiftKey, moved: 0,
+        slop: e.pointerType === "mouse" ? TAP_PX : TOUCH_TAP_PX, maxMs: e.pointerType === "mouse" ? TAP_MS : TOUCH_TAP_MS });
       gesture = pointers.size >= 2 ? { kind: "two", ...pair() } : { kind: "one" };
-      if (pointers.size >= 2) pointers.forEach((p) => { p.moved = TAP_PX + 1; });   // dos dedos nunca son un toque
+      if (pointers.size >= 2) pointers.forEach((p) => { p.moved = Infinity; });   // dos dedos nunca son un toque
     });
     listen(canvas, "pointermove", (e) => {
       const p = pointers.get(e.pointerId);
       if (!p) return;
       const dx = e.clientX - p.x, dy = e.clientY - p.y;
-      p.x = e.clientX; p.y = e.clientY; p.moved += Math.abs(dx) + Math.abs(dy);
+      p.x = e.clientX; p.y = e.clientY; p.moved = Math.max(p.moved, Math.hypot(e.clientX - p.x0, e.clientY - p.y0));
       if (pointers.size >= 2 && gesture?.kind === "two") {
         const now = pair();
         on.pan?.(now.mid[0] - gesture.mid[0], now.mid[1] - gesture.mid[1]);
         if (gesture.dist > 0 && now.dist > 0) on.zoom?.(now.dist / gesture.dist, ...pos({ clientX: now.mid[0], clientY: now.mid[1] }));
         gesture = { kind: "two", ...now };
-      } else if (pointers.size === 1 && p.moved > TAP_PX) {
+      } else if (pointers.size === 1 && p.moved > p.slop) {
         (p.pan ? on.pan : on.rotate)?.(dx, dy);
       }
     });
@@ -214,14 +216,14 @@ const V3DControls = (() => {
       if (pointers.size === 1) gesture = { kind: "one" };   // al levantar un dedo de dos: sigue con uno, sin saltos
       if (!p || pointers.size > 0 || e.type === "pointercancel") return;
       const now = performance.now();
-      if (p.moved > TAP_PX || now - p.t0 > TAP_MS || (e.pointerType === "mouse" && e.button !== 0)) return;
+      if (p.moved > p.slop || now - p.t0 > p.maxMs || (e.pointerType === "mouse" && e.button !== 0)) return;
       const [x, y] = pos(e);
       if (lastTap && now - lastTap.t < DOUBLE_MS && Math.hypot(x - lastTap.x, y - lastTap.y) < DOUBLE_PX) {
         lastTap = null;
         fire("go", e);
       } else {
         lastTap = { t: now, x, y };
-        on.pick?.(x, y);
+        on.pick?.(x, y, e.pointerType);
       }
     };
     listen(canvas, "pointerup", up);
